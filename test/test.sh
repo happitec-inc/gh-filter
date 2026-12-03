@@ -691,8 +691,13 @@ for sub in link checkout; do
     "ssh://git@github.com/%s/x" \
     "git@github.com:%s/x.git"; do
     bad=$(printf "$u" disallowed-test-owner); good=$(printf "$u" test-allowed-org)
+    # Round 4: only the shapes the helps document are read, [http(s)://]github.com/
+    # OWNER/REPO[/pull/N]. ssh:// and scp-like forms appear in neither help, so even
+    # an allowlisted owner is refused in those spellings.
+    want=allow
+    case "$u" in ssh://*|git@*) want=block ;; esac
     assert_stack_fixture "stack $sub foreign URL $bad"  block "true" stack "$sub" "$bad"
-    assert_stack_fixture "stack $sub allowed URL $good" allow "true" stack "$sub" "$good"
+    assert_stack_fixture "stack $sub URL $good ($want, shape allowlist)" "$want" "true" stack "$sub" "$good"
   done
   assert_stack_fixture "stack $sub foreign URL as second arg"   block "true" stack "$sub" main https://github.com/disallowed-test-owner/x/pull/2
   assert_stack_fixture "stack $sub two allowed URLs"            allow "true" stack "$sub" https://github.com/test-allowed-org/x/pull/1 https://github.com/test-allowed-org/x/pull/2
@@ -726,6 +731,24 @@ for sub in link checkout; do
   assert_stack_fixture "stack $sub URL with backslash"            block "true" stack "$sub" 'https://github.com/test-allowed-org\@evil/r'
   assert_stack_fixture "stack $sub github.com twice, no separator" block "true" stack "$sub" github.com/test-allowed-org/github.com/disallowed-test-owner/r
   assert_stack_fixture "stack $sub URL for allowed owner still ok" allow "true" stack "$sub" "$A"
+done
+
+# ---- round 4: a second owner/repo hidden in plain path segments --------------
+# The shape is anchored end to end, so nothing may follow REPO or /pull/N.
+O=test-allowed-org; FO=disallowed-test-owner
+for sub in link checkout; do
+  assert_stack_fixture "stack $sub allowed/x/y/foreign/r/pull/1"        block "true" stack "$sub" "https://github.com/$O/x/y/$FO/r/pull/1"
+  assert_stack_fixture "stack $sub allowed/r/pull/1/foreign/r/pull/2"   block "true" stack "$sub" "https://github.com/$O/r/pull/1/$FO/r/pull/2"
+  assert_stack_fixture "stack $sub bare github.com/allowed/x/foreign/…" block "true" stack "$sub" "github.com/$O/x/$FO/r/pull/1"
+  assert_stack_fixture "stack $sub allowed/./foreign/r/pull/1"          block "true" stack "$sub" "https://github.com/$O/./$FO/r/pull/1"
+  assert_stack_fixture "stack $sub allowed/r/pull/1;other-host URL"     block "true" stack "$sub" "https://github.com/$O/r/pull/1;https://x.example/$FO"
+  assert_stack_fixture "stack $sub trailing slash"                      block "true" stack "$sub" "https://github.com/$O/r/"
+  assert_stack_fixture "stack $sub /pull/N/files suffix"                block "true" stack "$sub" "https://github.com/$O/r/pull/1/files"
+  assert_stack_fixture "stack $sub /pull/abc"                           block "true" stack "$sub" "https://github.com/$O/r/pull/abc"
+  assert_stack_fixture "stack $sub repo name .."                        block "true" stack "$sub" "https://github.com/$O/.."
+  assert_stack_fixture "stack $sub repo only, allowed"                  allow "true" stack "$sub" "https://github.com/$O/r"
+  assert_stack_fixture "stack $sub exact documented shape, allowed"     allow "true" stack "$sub" "https://github.com/$O/r/pull/123"
+  assert_stack_fixture "stack $sub exact shape, GITHUB.COM, allowed"    allow "true" stack "$sub" "HTTPS://GITHUB.COM/$O/r/pull/123"
 done
 
 # ---- gh extension exec <name> … must meet the checks of gh <name> … ----------
