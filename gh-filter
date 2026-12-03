@@ -484,17 +484,37 @@ stack_url_owner() {
 #   github.com/OWNER/...                   (bare)
 # Cost: a word that merely mentions a URL (a `-m` message) is refused too.
 stack_word_gate() {
-  local w="$1" o=""
+  local w="$1" o="" nl='
+'
   case "$w" in --*=*) w="${w#--*=}" ;; esac
+  # Hosts are case-insensitive: every test below ignores case. The OWNER
+  # comparison is still is_allowed_owner's (case-sensitive, gh-filter#7).
+  shopt -s nocasematch
+  case "$w" in
+    *github.com*|*://*|*@*:*) ;;
+    *) shopt -u nocasematch; return 0 ;;
+  esac
+  # The word mentions GitHub or a URL. The extractors below read ONE owner, so a
+  # word that could carry a second reference, or a path that rewrites the owner,
+  # is refused rather than parsed: whitespace/newline, `..`, `#`, `?`, `%`, `\`,
+  # or more than one `github.com`.
+  local rest="${w#*[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]}"
+  case "$w" in
+    *[[:space:]]*|*"$nl"*|*..*|*"#"*|*"?"*|*"%"*|*\\*)
+      deny "<stack arg: $w>" "argument mentions GitHub and contains whitespace, '..', '#', '?', '%' or a backslash, so it could name a second or rewritten repository; gh stack link/checkout can target any repository named in argv" ;;
+  esac
+  case "$rest" in
+    *github.com*) deny "<stack arg: $w>" "argument mentions github.com more than once, so it could name more than one repository" ;;
+  esac
   case "$w" in
     *://*)
       if [[ "$w" =~ ^[A-Za-z][A-Za-z0-9+.-]*://([^/@]*@)?github\.com/([^/]+)/ ]]; then o="${BASH_REMATCH[2]}"
       else deny "<stack arg: $w>" "argument is a URL that is not github.com/OWNER/...; gh stack link/checkout can target any repository named in argv"; fi ;;
-    *github.com*|*@*:*)
+    *)
       if [[ "$w" =~ ^([^/@]*@)?github\.com[:/]+([^/]+)/ ]]; then o="${BASH_REMATCH[2]}"
       else deny "<stack arg: $w>" "argument names a host or repository this filter cannot read as github.com/OWNER/...; gh stack link/checkout can target any repository named in argv"; fi ;;
-    *) return 0 ;;
   esac
+  shopt -u nocasematch
   if ! is_allowed_owner "$o"; then
     deny "<stack arg: $w>" "argument names owner '$o', which is not allowlisted; gh stack link/checkout can target any repository named in argv"
   fi
