@@ -706,6 +706,28 @@ done
 assert_stack_fixture "stack link --base=<foreign URL>"          block "true" stack link --base=https://github.com/disallowed-test-owner/x 1 2
 assert_stack_fixture "extension exec stack checkout foreign URL" block "true" extension exec stack checkout https://github.com/disallowed-test-owner/x/pull/1
 
+# ---- one argv word carrying two references, `..`, or a case-folded host -----
+# Round 3: the gate used to read only the FIRST owner in a word.
+A=https://github.com/test-allowed-org/r/pull/1
+F=https://github.com/disallowed-test-owner/r/pull/2
+NL=$'\n'
+for sub in link checkout; do
+  assert_stack_fixture "stack $sub allowed + #foreign URL"        block "true" stack "$sub" "$A#$F"
+  assert_stack_fixture "stack $sub two URLs joined by newline"    block "true" stack "$sub" "$A$NL$F"
+  assert_stack_fixture "stack $sub two URLs joined by space"      block "true" stack "$sub" "$A $F"
+  assert_stack_fixture "stack $sub allowed/../foreign"            block "true" stack "$sub" https://github.com/test-allowed-org/../disallowed-test-owner/r/pull/1
+  assert_stack_fixture "stack $sub deep ../ traversal"            block "true" stack "$sub" https://github.com/test-allowed-org/r/pull/1/../../../../disallowed-test-owner/r/pull/1
+  assert_stack_fixture "stack $sub GITHUB.COM foreign"            block "true" stack "$sub" GITHUB.COM/disallowed-test-owner/r/pull/1
+  assert_stack_fixture "stack $sub Github.com foreign"            block "true" stack "$sub" Github.com/disallowed-test-owner/r/pull/1
+  assert_stack_fixture "stack $sub HTTPS://GITHUB.COM foreign"    block "true" stack "$sub" HTTPS://GITHUB.COM/disallowed-test-owner/r/pull/1
+  assert_stack_fixture "stack $sub GITHUB.COM allowed"            allow "true" stack "$sub" GITHUB.COM/test-allowed-org/r/pull/1
+  assert_stack_fixture "stack $sub URL with ? query"              block "true" stack "$sub" "$A?x=1"
+  assert_stack_fixture "stack $sub URL with percent"              block "true" stack "$sub" https://github.com/%66oreign/r/pull/1
+  assert_stack_fixture "stack $sub URL with backslash"            block "true" stack "$sub" 'https://github.com/test-allowed-org\@evil/r'
+  assert_stack_fixture "stack $sub github.com twice, no separator" block "true" stack "$sub" github.com/test-allowed-org/github.com/disallowed-test-owner/r
+  assert_stack_fixture "stack $sub URL for allowed owner still ok" allow "true" stack "$sub" "$A"
+done
+
 # ---- gh extension exec <name> … must meet the checks of gh <name> … ----------
 for ext in extension ext extensions; do
   assert_stack_fixture "$ext exec stack push --remote upstream"   block "true" "$ext" exec stack push --remote upstream
