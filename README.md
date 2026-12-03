@@ -277,8 +277,20 @@ The identity stage runs `AGENT_TOKEN_COMMAND` on every agent-context call, **wit
 - `--version`, `--help`, `-v`, `-h`
 - `help`, `completion`, `config`, `alias`, `gpg-key`, `ssh-key`, `cache`
 - `auth` (every subcommand except `setup-git`)
-- `extension list`, `extension search`, `extension exec`
-- `gh stack` with no arguments, `gh stack {-h|--help|-v|--version|help}`, and `gh stack <subcommand> {-h|--help}` (pure help output). Every other `gh stack` call is gated on the current directory's `origin` remote like any other repo-scoped command; `gh stack` has no `--repo`/`-R` flag. `--remote` is refused unless it is `origin`, because the gate reads `remote.origin.url` only.
+- `extension list`, `extension search`
+- `extension exec <name> <args…>` (and the `ext` / `extensions` aliases) is **not** passed through: it is re-checked as `gh <name> <args…>`, so it meets exactly the checks that call meets. A flag in place of the name is refused.
+- `gh stack` with no arguments, `gh stack {-h|--help|-v|--version|help}`, and `gh stack <subcommand> {-h|--help}` (pure help output; nothing else about `gh stack` is exempt)
+
+## `gh stack`
+
+`gh stack` has no `--repo`/`-R` flag and picks its own remote ("defaults to auto-detected remote"), so the filter gates the property rather than a flag. Every non-help `gh stack` call is refused unless **all** of these hold:
+
+- `GH_REPO`, if set, names an allowlisted owner.
+- At least one git remote is configured, and **every** remote's fetch URL and push URL (`git remote get-url [--push] --all`, which applies `insteadOf`, `pushInsteadOf` and `remote.<name>.pushurl`) is `github.com/<allowlisted-owner>/<name>`. Any other host, a local path or an unreadable URL is refused.
+- Every remote name that git config can select (`remote.pushDefault`, `gh-stack.remote`, `branch.*.remote`, `branch.*.pushRemote`) is a configured remote, because git treats an unconfigured name as a URL.
+- An explicit `--remote` names a configured remote.
+
+Anything that cannot be determined is refused. Cost: a fork checkout with a foreign `upstream` cannot use `gh stack` through this shim. This is only gated for `gh stack`; `GH_REPO` for other commands is not read by the filter.
 
 ## Subcommands always blocked
 

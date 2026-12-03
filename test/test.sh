@@ -619,7 +619,6 @@ assert_in_allowlisted_checkout "stack submit, allowlisted checkout" allow stack 
 assert_in_foreign_checkout "stack view, foreign checkout"           block stack view
 assert_in_foreign_checkout "stack submit, foreign checkout"         block stack submit
 # --repo is not a gh stack flag, but if given it is gated like everywhere else.
-assert_allow "stack view --repo allowed owner"   stack view --repo test-allowed-org/x
 assert_block "stack view --repo foreign owner"   stack view --repo github/x
 # --remote must be origin: the gate reads remote.origin.url only.
 assert_in_allowlisted_checkout "stack push --remote origin"   allow stack push --remote origin
@@ -627,6 +626,69 @@ assert_in_allowlisted_checkout "stack push --remote=origin"   allow stack push -
 assert_in_allowlisted_checkout "stack push --remote upstream" block stack push --remote upstream
 assert_in_allowlisted_checkout "stack sync --remote=upstream" block stack sync --remote=upstream
 assert_in_allowlisted_checkout "stack push --remote (no value)" block stack push --remote
+
+# ---- gh stack: the remote is auto-detected, so gate every remote ------------
+# Receipt: every `gh stack <sub> --remote` help line reads "defaults to
+# auto-detected remote". Fixture: an allowlisted checkout (origin =
+# test-allowed-org) with extra setup applied by $setup before the call, so a
+# second remote, pushDefault, pushurl, rewrites and GH_REPO are all exercised.
+assert_stack_fixture() {
+  local label="$1"; shift
+  local expected="$1"; shift
+  local setup="$1"; shift
+  local tmp; tmp=$(/usr/bin/mktemp -d)
+  (
+    cd "$tmp"
+    /usr/bin/git init -q
+    /usr/bin/git remote add origin git@github.com:test-allowed-org/test-repo.git
+    eval "$setup"
+    "$FILTER" "$@" >/dev/null 2>&1
+  )
+  local ec=$?
+  /bin/rm -rf "$tmp"
+  if [ "$expected" = "block" ] && [ "$ec" = "77" ]; then
+    PASS=$((PASS+1)); echo "PASS: $label (blocked)"
+  elif [ "$expected" = "allow" ] && [ "$ec" != "77" ]; then
+    PASS=$((PASS+1)); echo "PASS: $label (passed through, gh exit $ec)"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: $label  (expected $expected, exit $ec)"
+    echo "       cmd: gh $*"
+  fi
+}
+G=/usr/bin/git
+FOREIGN=git@github.com:disallowed-test-owner/x.git
+OKURL=git@github.com:test-allowed-org/x.git
+assert_stack_fixture "stack push, foreign second remote"            block "$G remote add upstream $FOREIGN" stack push
+assert_stack_fixture "stack submit --auto, foreign second remote"   block "$G remote add upstream $FOREIGN" stack submit --auto
+assert_stack_fixture "stack push, pushDefault=foreign upstream"     block "$G remote add upstream $FOREIGN; $G config remote.pushDefault upstream" stack push
+assert_stack_fixture "stack push --remote origin, foreign pushurl"  block "$G config remote.origin.pushurl $FOREIGN" stack push --remote origin
+assert_stack_fixture "stack push, foreign pushurl, no flag"         block "$G config remote.origin.pushurl $FOREIGN" stack push
+assert_stack_fixture "stack push, pushInsteadOf rewrites to foreign" block "$G config url.git@github.com:disallowed-test-owner/.pushInsteadOf git@github.com:test-allowed-org/" stack push
+assert_stack_fixture "stack push, insteadOf rewrites to foreign"    block "$G config url.git@github.com:disallowed-test-owner/.insteadOf git@github.com:test-allowed-org/" stack push
+assert_stack_fixture "stack push, saved gh-stack.remote is a URL"   block "$G config gh-stack.remote $FOREIGN" stack push
+assert_stack_fixture "stack push, pushDefault is an unconfigured name" block "$G config remote.pushDefault elsewhere" stack push
+assert_stack_fixture "stack push, non-github remote URL"            block "$G remote add local /tmp/somewhere" stack push
+assert_stack_fixture "stack view, GH_REPO foreign"                  block "export GH_REPO=disallowed-test-owner/x" stack view
+assert_stack_fixture "stack view, GH_REPO with host, foreign"       block "export GH_REPO=github.com/disallowed-test-owner/x" stack view
+assert_stack_fixture "stack view, GH_REPO malformed"                block "export GH_REPO=nonsense" stack view
+assert_stack_fixture "stack push, second remote allowlisted"        allow "$G remote add upstream $OKURL" stack push
+assert_stack_fixture "stack push, pushurl allowlisted"              allow "$G config remote.origin.pushurl $OKURL" stack push
+assert_stack_fixture "stack push --remote upstream, both allowlisted" allow "$G remote add upstream $OKURL" stack push --remote upstream
+assert_stack_fixture "stack view, GH_REPO allowlisted"              allow "export GH_REPO=test-allowed-org/x" stack view
+assert_stack_fixture "stack view, https URL allowlisted"            allow "$G remote set-url origin https://github.com/test-allowed-org/x" stack view
+assert_stack_fixture "stack --help, GH_REPO foreign is still help"  allow "export GH_REPO=disallowed-test-owner/x" stack --help
+
+# ---- gh extension exec <name> … must meet the checks of gh <name> … ----------
+for ext in extension ext extensions; do
+  assert_stack_fixture "$ext exec stack push --remote upstream"   block "true" "$ext" exec stack push --remote upstream
+  assert_stack_fixture "$ext exec stack push, foreign 2nd remote" block "$G remote add upstream $FOREIGN" "$ext" exec stack push
+  assert_stack_fixture "$ext exec stack --help"                   allow "true" "$ext" exec stack --help
+  assert_stack_fixture "$ext exec stack view, allowlisted"        allow "true" "$ext" exec stack view
+  assert_stack_fixture "$ext exec sub-issue --repo foreign"       block "true" "$ext" exec sub-issue list 1 --repo disallowed-test-owner/x
+  assert_stack_fixture "$ext exec -x (flag for name)"             block "true" "$ext" exec -x stack view
+done
+assert_in_remoteless_dir "extension exec stack push --remote upstream, no repo" block extension exec stack push --remote upstream
+assert_in_remoteless_dir "extension exec stack --help, no repo"                 allow extension exec stack --help
 
 echo "=== Unconfigured filter (no allowlist) ==="
 # Point GH_FILTER_CONFIG at a path that doesn't exist. The filter should
