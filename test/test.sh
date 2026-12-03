@@ -678,6 +678,34 @@ assert_stack_fixture "stack view, GH_REPO allowlisted"              allow "expor
 assert_stack_fixture "stack view, https URL allowlisted"            allow "$G remote set-url origin https://github.com/test-allowed-org/x" stack view
 assert_stack_fixture "stack --help, GH_REPO foreign is still help"  allow "export GH_REPO=disallowed-test-owner/x" stack --help
 
+# ---- gh stack link/checkout take PR URLs naming any OWNER/REPO ---------------
+# Receipt: `gh stack link --help` "a PR URL (e.g. https://github.com/owner/repo/pull/123)";
+# `gh stack checkout --help` "[<stack-number> | <pr-number> | <pr-url> | <branch>]".
+# Same class as gh-filter#9. Every form, on both subcommands, from an
+# allowlisted checkout (so the cwd/remote gates pass and only the URL decides).
+for sub in link checkout; do
+  for u in \
+    "https://github.com/%s/x/pull/1" \
+    "http://github.com/%s/x/pull/1" \
+    "github.com/%s/x/pull/1" \
+    "ssh://git@github.com/%s/x" \
+    "git@github.com:%s/x.git"; do
+    bad=$(printf "$u" disallowed-test-owner); good=$(printf "$u" test-allowed-org)
+    assert_stack_fixture "stack $sub foreign URL $bad"  block "true" stack "$sub" "$bad"
+    assert_stack_fixture "stack $sub allowed URL $good" allow "true" stack "$sub" "$good"
+  done
+  assert_stack_fixture "stack $sub foreign URL as second arg"   block "true" stack "$sub" main https://github.com/disallowed-test-owner/x/pull/2
+  assert_stack_fixture "stack $sub two allowed URLs"            allow "true" stack "$sub" https://github.com/test-allowed-org/x/pull/1 https://github.com/test-allowed-org/x/pull/2
+  assert_stack_fixture "stack $sub allowed then foreign URL"    block "true" stack "$sub" https://github.com/test-allowed-org/x/pull/1 https://github.com/disallowed-test-owner/x/pull/2
+  assert_stack_fixture "stack $sub other host URL"              block "true" stack "$sub" https://example.com/test-allowed-org/x/pull/1
+  assert_stack_fixture "stack $sub github.com.evil host"        block "true" stack "$sub" https://github.com.evil.example/test-allowed-org/x/pull/1
+  assert_stack_fixture "stack $sub userinfo host trick"         block "true" stack "$sub" https://github.com@evil.example/test-allowed-org/x/pull/1
+  assert_stack_fixture "stack $sub plain PR number"             allow "true" stack "$sub" 12
+  assert_stack_fixture "stack $sub branch name"                 allow "true" stack "$sub" feat/my-branch
+done
+assert_stack_fixture "stack link --base=<foreign URL>"          block "true" stack link --base=https://github.com/disallowed-test-owner/x 1 2
+assert_stack_fixture "extension exec stack checkout foreign URL" block "true" extension exec stack checkout https://github.com/disallowed-test-owner/x/pull/1
+
 # ---- gh extension exec <name> … must meet the checks of gh <name> … ----------
 for ext in extension ext extensions; do
   assert_stack_fixture "$ext exec stack push --remote upstream"   block "true" "$ext" exec stack push --remote upstream

@@ -289,6 +289,7 @@ The identity stage runs `AGENT_TOKEN_COMMAND` on every agent-context call, **wit
 - At least one git remote is configured, and **every** remote's fetch URL and push URL (`git remote get-url [--push] --all`, which applies `insteadOf`, `pushInsteadOf` and `remote.<name>.pushurl`) is `github.com/<allowlisted-owner>/<name>`. Any other host, a local path or an unreadable URL is refused.
 - Every remote name that git config can select (`remote.pushDefault`, `gh-stack.remote`, `branch.*.remote`, `branch.*.pushRemote`) is a configured remote, because git treats an unconfigured name as a URL.
 - An explicit `--remote` names a configured remote.
+- Every argv word that names a GitHub location names an allowlisted owner. `gh stack link` and `gh stack checkout` accept PR URLs (`https://github.com/OWNER/REPO/pull/N`), so any word of the forms `scheme://[user@]github.com/OWNER/…`, `[user@]github.com:OWNER/…` or `github.com/OWNER/…` (also after `--flag=`) must have an allowlisted `OWNER`. A URL on any other host, or a word the filter cannot read that way, is refused; this includes a `-m` message that merely contains a URL.
 
 Anything that cannot be determined is refused. Cost: a fork checkout with a foreign `upstream` cannot use `gh stack` through this shim. This is only gated for `gh stack`; `GH_REPO` for other commands is not read by the filter.
 
