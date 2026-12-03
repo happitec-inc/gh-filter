@@ -366,6 +366,24 @@ if [ $# -eq 0 ]; then
   exec "$REAL_GH"
 fi
 
+# `gh extension exec <name> <args…>` runs an installed extension exactly as
+# `gh <name> <args…>` does, and `ext` / `extensions` are gh's aliases for
+# `extension`. Passing `exec` through unchecked let every per-name check below
+# be sidestepped by spelling (`gh extension exec stack push --remote upstream`).
+# Re-enter the shim with the extension name promoted to the subcommand so the
+# call meets precisely the checks `gh <name> <args…>` meets. The name must be a
+# plain word: a leading `-` is a flag we do not model, so refuse it.
+case "${1:-}" in
+  extension|ext|extensions)
+    if [ "${2:-}" = "exec" ] && [ $# -ge 3 ]; then
+      case "$3" in
+        -*) deny "<extension exec $3>" "gh extension exec with a flag in place of the extension name is not modelled by this filter" ;;
+      esac
+      exec "${BASH_SOURCE[0]}" "${@:3}"
+    fi
+    ;;
+esac
+
 # Top-level meta flags.
 case "${1:-}" in
   --version|-v|--help|-h)
@@ -374,6 +392,9 @@ case "${1:-}" in
 esac
 
 SUBCMD="${1:-}"
+# `ext` / `extensions` are aliases of `extension`; the state-change block below
+# must see all three.
+case "$SUBCMD" in ext|extensions) SUBCMD=extension ;; esac
 
 # Subcommands that don't touch a target repo. These read-only / local-state
 # operations pass through unchecked.
@@ -413,7 +434,7 @@ case "$SUBCMD" in
     ;;
 esac
 
-# `gh stack` (github/gh-stack extension). Two things, both fail-closed.
+# `gh stack` (github/gh-stack extension). Fail-closed throughout.
 #
 # 1. Pure help/version output touches no repo. Cobra prints help for `-h`/`--help`
 #    wherever it sits, but the scanners below are positional-naive and a value
@@ -421,14 +442,78 @@ esac
 #    message "--help"). So only shapes that CANNOT carry a value are exec'd:
 #      gh stack | gh stack {-h|--help|-v|--version|help ...}
 #      gh stack <word> {-h|--help}
-#    Anything longer falls through to target detection (cwd remote) as before.
 #
 # 2. `gh stack` has NO --repo/-R flag (receipt: `gh stack <sub> --help` for every
-#    subcommand). It takes its repo from the checkout's git remote, and the
-#    cwd fallback below reads `remote.origin.url`. The subcommands that talk to a
-#    remote take `--remote <name>` (push, submit, sync, rebase, link), which
-#    would redirect the write to a remote the fallback never read. Refuse any
-#    `--remote` other than `origin`.
+#    subcommand), and its remote is "auto-detected" (every `--remote` help line:
+#    "defaults to auto-detected remote"). Checking `origin` is therefore not
+#    enough: a second remote, `remote.pushDefault`, a `pushurl`, a saved
+#    `gh-stack.remote` or a `GH_REPO` can all send the push elsewhere. So for any
+#    non-help call we gate the PROPERTY, not the flag:
+#      - GH_REPO, when set, must name an allowlisted owner;
+#      - EVERY configured remote's fetch URL and push URL must resolve to an
+#        allowlisted github.com owner. `git remote get-url [--push] --all <n>`
+#        is used because git documents that it expands insteadOf and
+#        pushInsteadOf (and `--push` honours remote.<n>.pushurl), so rewrites are
+#        seen as git itself will use them;
+#      - every remote NAME git config can select (`remote.pushDefault`,
+#        `gh-stack.remote`, `branch.*.remote`, `branch.*.pushRemote`) must be one
+#        of those configured remotes (git treats an unconfigured name as a URL);
+#      - an explicit `--remote` must be a configured remote (implied by the
+#        above, but kept as a direct check on the argv).
+#    Anything that cannot be determined (not a git repo, no remotes, a URL that is
+#    not github.com/OWNER/NAME, git failing) is refused. Cost: a fork checkout
+#    with a foreign `upstream` cannot use `gh stack` through this shim.
+stack_url_owner() {
+  # echoes the OWNER of a github.com remote URL, or nothing if not recognised.
+  local u="$1"
+  u="${u%/}"; u="${u%.git}"
+  if [[ "$u" =~ ^((https?|ssh|git)://)?([^/@:]+(:[^/@]*)?@)?github\.com[:/]([^/:]+)/([^/]+)$ ]]; then
+    echo "${BASH_REMATCH[5]}"
+  fi
+}
+
+stack_gate() {
+  local why="gh stack picks its remote itself, so every remote must be allowlisted"
+  local gr gh_owner remotes r u o names n v found
+  if [ -n "${GH_REPO:-}" ]; then
+    gr="${GH_REPO#*://}"
+    case "$gr" in */*/*) gr="${gr#*/}" ;; esac
+    gh_owner=""
+    case "$gr" in */*) gh_owner="${gr%%/*}" ;; esac
+    if [ -z "$gh_owner" ] || ! is_allowed_owner "$gh_owner"; then
+      deny "<stack GH_REPO=${GH_REPO}>" "GH_REPO retargets gh stack and does not name an allowlisted owner"
+    fi
+  fi
+  remotes=$(git remote 2>/dev/null) || deny "<stack: git remote failed>" "could not list git remotes (not a git checkout?); $why"
+  [ -n "$remotes" ] || deny "<stack: no remotes>" "no git remotes configured; $why"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    for mode in fetch push; do
+      if [ "$mode" = "push" ]; then
+        u=$(git remote get-url --push --all "$r" 2>/dev/null) || deny "<stack: remote $r>" "could not read the push URL of remote '$r'; $why"
+      else
+        u=$(git remote get-url --all "$r" 2>/dev/null) || deny "<stack: remote $r>" "could not read the fetch URL of remote '$r'; $why"
+      fi
+      [ -n "$u" ] || deny "<stack: remote $r>" "remote '$r' has no $mode URL; $why"
+      while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        o=$(stack_url_owner "$v")
+        if [ -z "$o" ] || ! is_allowed_owner "$o"; then
+          deny "<stack: remote $r $mode $v>" "remote '$r' $mode URL is not an allowlisted github.com owner; $why"
+        fi
+      done <<< "$u"
+    done
+  done <<< "$remotes"
+  names=$(git config --get-regexp '^(remote\.pushdefault|gh-stack\.remote|branch\..*\.(remote|pushremote))$' 2>/dev/null | /usr/bin/sed -E 's/^[^ ]+ //') || true
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    [ "$n" = "." ] && continue
+    found=0
+    while IFS= read -r r; do [ "$r" = "$n" ] && found=1; done <<< "$remotes"
+    [ "$found" = "1" ] || deny "<stack: remote name $n>" "git config selects remote '$n', which is not a configured remote (git would treat it as a URL); $why"
+  done <<< "$names"
+}
+
 if [ "$SUBCMD" = "stack" ]; then
   stack_help=0
   if [ $# -eq 1 ]; then
@@ -443,6 +528,7 @@ if [ "$SUBCMD" = "stack" ]; then
   if [ "$stack_help" = "1" ]; then
     exec "$REAL_GH" "$@"
   fi
+  stack_gate
   i=0
   args=("$@")
   while [ $i -lt ${#args[@]} ]; do
@@ -452,10 +538,11 @@ if [ "$SUBCMD" = "stack" ]; then
       --remote)
         v=""
         [ $((i+1)) -lt ${#args[@]} ] && v="${args[$((i+1))]}"
-        [ "$v" = "origin" ] || deny "<stack --remote ${v}>" "gh stack --remote selects a git remote this filter does not read; the target is gated on remote.origin.url, so only --remote origin is allowed"
+        git remote 2>/dev/null | /usr/bin/grep -qxF -- "$v" && [ -n "$v" ] || deny "<stack --remote ${v}>" "gh stack --remote must name a configured git remote"
         ;;
       --remote=*)
-        [ "${a#--remote=}" = "origin" ] || deny "<stack ${a}>" "gh stack --remote selects a git remote this filter does not read; the target is gated on remote.origin.url, so only --remote origin is allowed"
+        v="${a#--remote=}"
+        git remote 2>/dev/null | /usr/bin/grep -qxF -- "$v" && [ -n "$v" ] || deny "<stack ${a}>" "gh stack --remote must name a configured git remote"
         ;;
     esac
     i=$((i+1))
