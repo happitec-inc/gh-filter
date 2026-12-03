@@ -413,6 +413,55 @@ case "$SUBCMD" in
     ;;
 esac
 
+# `gh stack` (github/gh-stack extension). Two things, both fail-closed.
+#
+# 1. Pure help/version output touches no repo. Cobra prints help for `-h`/`--help`
+#    wherever it sits, but the scanners below are positional-naive and a value
+#    flag can swallow a `--help` (`gh stack add -m --help` commits with the
+#    message "--help"). So only shapes that CANNOT carry a value are exec'd:
+#      gh stack | gh stack {-h|--help|-v|--version|help ...}
+#      gh stack <word> {-h|--help}
+#    Anything longer falls through to target detection (cwd remote) as before.
+#
+# 2. `gh stack` has NO --repo/-R flag (receipt: `gh stack <sub> --help` for every
+#    subcommand). It takes its repo from the checkout's git remote, and the
+#    cwd fallback below reads `remote.origin.url`. The subcommands that talk to a
+#    remote take `--remote <name>` (push, submit, sync, rebase, link), which
+#    would redirect the write to a remote the fallback never read. Refuse any
+#    `--remote` other than `origin`.
+if [ "$SUBCMD" = "stack" ]; then
+  stack_help=0
+  if [ $# -eq 1 ]; then
+    stack_help=1
+  else
+    case "${2:-}" in
+      -h|--help|-v|--version|help) [ $# -eq 2 ] || [ "${2:-}" = "help" ] && stack_help=1 ;;
+      -*) ;;
+      *) case "${3:-}" in -h|--help) [ $# -eq 3 ] && stack_help=1 ;; esac ;;
+    esac
+  fi
+  if [ "$stack_help" = "1" ]; then
+    exec "$REAL_GH" "$@"
+  fi
+  i=0
+  args=("$@")
+  while [ $i -lt ${#args[@]} ]; do
+    a="${args[$i]}"
+    case "$a" in
+      --) break ;;
+      --remote)
+        v=""
+        [ $((i+1)) -lt ${#args[@]} ] && v="${args[$((i+1))]}"
+        [ "$v" = "origin" ] || deny "<stack --remote ${v}>" "gh stack --remote selects a git remote this filter does not read; the target is gated on remote.origin.url, so only --remote origin is allowed"
+        ;;
+      --remote=*)
+        [ "${a#--remote=}" = "origin" ] || deny "<stack ${a}>" "gh stack --remote selects a git remote this filter does not read; the target is gated on remote.origin.url, so only --remote origin is allowed"
+        ;;
+    esac
+    i=$((i+1))
+  done
+fi
+
 # Explicit block: `gh api graphql` can target any repo via the query body,
 # which we can't reliably parse. Refuse it outright.
 if [ "$SUBCMD" = "api" ]; then
