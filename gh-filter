@@ -472,6 +472,34 @@ stack_url_owner() {
   fi
 }
 
+# `gh stack link` and `gh stack checkout` accept PR URLs (and so name an
+# OWNER/REPO in argv; receipt: `gh stack link --help` "a PR URL (e.g.
+# https://github.com/owner/repo/pull/123)", `gh stack checkout --help`
+# "<pr-url>"). gh-filter#9 is the open record of this class (URL-form positionals
+# ungated elsewhere); it has no code to reuse, so the check is local. For ONE
+# argv word (a `--flag=` prefix stripped), refuse unless every GitHub reference in
+# it names an allowlisted owner, and refuse any other host:
+#   scheme://[user@]github.com/OWNER/...   (no port)
+#   [user@]github.com:OWNER/...            (scp-like)
+#   github.com/OWNER/...                   (bare)
+# Cost: a word that merely mentions a URL (a `-m` message) is refused too.
+stack_word_gate() {
+  local w="$1" o=""
+  case "$w" in --*=*) w="${w#--*=}" ;; esac
+  case "$w" in
+    *://*)
+      if [[ "$w" =~ ^[A-Za-z][A-Za-z0-9+.-]*://([^/@]*@)?github\.com/([^/]+)/ ]]; then o="${BASH_REMATCH[2]}"
+      else deny "<stack arg: $w>" "argument is a URL that is not github.com/OWNER/...; gh stack link/checkout can target any repository named in argv"; fi ;;
+    *github.com*|*@*:*)
+      if [[ "$w" =~ ^([^/@]*@)?github\.com[:/]+([^/]+)/ ]]; then o="${BASH_REMATCH[2]}"
+      else deny "<stack arg: $w>" "argument names a host or repository this filter cannot read as github.com/OWNER/...; gh stack link/checkout can target any repository named in argv"; fi ;;
+    *) return 0 ;;
+  esac
+  if ! is_allowed_owner "$o"; then
+    deny "<stack arg: $w>" "argument names owner '$o', which is not allowlisted; gh stack link/checkout can target any repository named in argv"
+  fi
+}
+
 stack_gate() {
   local why="gh stack picks its remote itself, so every remote must be allowlisted"
   local gr gh_owner remotes r u o names n v found
@@ -529,6 +557,10 @@ if [ "$SUBCMD" = "stack" ]; then
     exec "$REAL_GH" "$@"
   fi
   stack_gate
+  for a in "${@:2}"; do
+    [ "$a" = "--" ] && continue
+    stack_word_gate "$a"
+  done
   i=0
   args=("$@")
   while [ $i -lt ${#args[@]} ]; do
