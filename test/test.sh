@@ -570,6 +570,64 @@ fi
 /bin/rm -rf "$TMP"
 
 echo ""
+echo "=== gh stack (github/gh-stack extension) ==="
+# Receipt: `gh stack <sub> --help` (v0.3.0) lists NO --repo/-R flag on any
+# subcommand; the repo comes from the checkout's git remote. The subcommands that
+# talk to a remote take `--remote <name>`. So the target is the cwd remote, and
+# only help/version output is target-free.
+#
+# Run from a git dir with NO remote: nothing can be determined, so only the
+# help shapes may pass, and everything else must stay blocked.
+assert_in_remoteless_dir() {
+  local label="$1"; shift
+  local expected="$1"; shift
+  local tmp; tmp=$(/usr/bin/mktemp -d)
+  (
+    cd "$tmp"
+    /usr/bin/git init -q
+    "$FILTER" "$@" >/dev/null 2>&1
+  )
+  local ec=$?
+  /bin/rm -rf "$tmp"
+  if [ "$expected" = "block" ] && [ "$ec" = "77" ]; then
+    PASS=$((PASS+1)); echo "PASS: $label (blocked, no remote)"
+  elif [ "$expected" = "allow" ] && [ "$ec" != "77" ]; then
+    PASS=$((PASS+1)); echo "PASS: $label (passed through, gh exit $ec)"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: $label  (expected $expected, exit $ec)"
+    echo "       cmd: gh $*"
+  fi
+}
+assert_in_remoteless_dir "stack --help, no remote"            allow stack --help
+assert_in_remoteless_dir "stack -h, no remote"                allow stack -h
+assert_in_remoteless_dir "stack (bare), no remote"            allow stack
+assert_in_remoteless_dir "stack --version, no remote"         allow stack --version
+assert_in_remoteless_dir "stack submit --help, no remote"     allow stack submit --help
+assert_in_remoteless_dir "stack help submit, no remote"       allow stack help submit
+assert_in_foreign_checkout "stack --help, foreign checkout"   allow stack --help
+# Negative controls: a value flag swallows the next word, so these are NOT help.
+assert_in_remoteless_dir "stack add -m --help is not help"    block stack add -m --help
+assert_in_remoteless_dir "stack init -b --help is not help"   block stack init -b --help
+assert_in_remoteless_dir "stack -m --help is not help"        block stack -m --help
+assert_in_remoteless_dir "stack --help extra is not help"     block stack --help extra
+# Undeterminable target stays blocked.
+assert_in_remoteless_dir "stack view, no remote"              block stack view
+assert_in_remoteless_dir "stack submit, no remote"            block stack submit
+# Target from the cwd remote, same as every other repo-scoped command.
+assert_in_allowlisted_checkout "stack view, allowlisted checkout"   allow stack view
+assert_in_allowlisted_checkout "stack submit, allowlisted checkout" allow stack submit --auto
+assert_in_foreign_checkout "stack view, foreign checkout"           block stack view
+assert_in_foreign_checkout "stack submit, foreign checkout"         block stack submit
+# --repo is not a gh stack flag, but if given it is gated like everywhere else.
+assert_allow "stack view --repo allowed owner"   stack view --repo test-allowed-org/x
+assert_block "stack view --repo foreign owner"   stack view --repo github/x
+# --remote must be origin: the gate reads remote.origin.url only.
+assert_in_allowlisted_checkout "stack push --remote origin"   allow stack push --remote origin
+assert_in_allowlisted_checkout "stack push --remote=origin"   allow stack push --remote=origin
+assert_in_allowlisted_checkout "stack push --remote upstream" block stack push --remote upstream
+assert_in_allowlisted_checkout "stack sync --remote=upstream" block stack sync --remote=upstream
+assert_in_allowlisted_checkout "stack push --remote (no value)" block stack push --remote
+
 echo "=== Unconfigured filter (no allowlist) ==="
 # Point GH_FILTER_CONFIG at a path that doesn't exist. The filter should
 # block any repo-targeted call with exit 77 and the no-allowlist reason,

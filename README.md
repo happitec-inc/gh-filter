@@ -278,6 +278,7 @@ The identity stage runs `AGENT_TOKEN_COMMAND` on every agent-context call, **wit
 - `help`, `completion`, `config`, `alias`, `gpg-key`, `ssh-key`, `cache`
 - `auth` (every subcommand except `setup-git`)
 - `extension list`, `extension search`, `extension exec`
+- `gh stack` with no arguments, `gh stack {-h|--help|-v|--version|help}`, and `gh stack <subcommand> {-h|--help}` (pure help output). Every other `gh stack` call is gated on the current directory's `origin` remote like any other repo-scoped command; `gh stack` has no `--repo`/`-R` flag. `--remote` is refused unless it is `origin`, because the gate reads `remote.origin.url` only.
 
 ## Subcommands always blocked
 
